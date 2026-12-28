@@ -453,7 +453,7 @@ function setReplyTab(value){
 const initial=()=>({schema:1,chatDraft:'',cards:[],groups:[{name:'未分组',blocked:false}],messages:[],stickerLibraries:{self:[],other:[]},emojis:[...starterEmojis],statusTexts:[],moodDays:{},replyQueue:[],people:[{id:'other',name:'对方',avatar:'',status:'在这里',showHeaderName:true,showHeaderStatus:true,patTexts:['{发起者}拍一拍{接收者}肩膀']}],self:{name:'我',avatar:'',status:'在线',showHeaderName:true,showHeaderStatus:true,patTexts:['{发起者}拍一拍{接收者}肩膀']},sounds:[],calls:[],importantDays:[],decisions:[],letters:[],incomingLetters:[],tarotReadings:[],cover:{date:'',texts:[],waitingForCards:true},patFullTextVersion:1,callLogsMigrated:false,settings:{theme:'dark',palette:'wine',accentColor:'',desktopBackground:'',showTyping:true,inlineTime:false,stickerWithText:true,decisionOptions:'',tarotQuestion:'',tarotMode:1,incomingMail:true,mailMinDays:1,mailMaxDays:7,nextIncomingMail:0,paletteVersion:2,fontSize:16,fontFamily:'',fontUrl:'',bubbleCSS:'',background:'',showName:true,showAvatar:true,showTime:true,showRead:true,readStatusVersion:2,typing:'正在输入',delayMin:2,delayMax:8,active:false,activeMin:10,activeMax:30,nextActive:0,noReply:false,noReplyChance:20,quote:false,join:false,notify:false,sound:true,randomSound:false,videoIncoming:true,videoBackground:'',stickerReplies:true,stickerChance:30,emojiReplies:true,statusReplies:true,peerStatusText:null,nextStatusChangeAt:0,patRandom:true,patChance:20}});
 let state,db,page='home',filter='全部',query='',sort='new',batch=false,selected=new Set(),busy=false,replyTimers=[],activeTimer,toastTimer,saveChain=Promise.resolve(),viewEpoch=0;
 function toast(t){$('#toast').textContent=t;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),2500)}
-async function init(){try{db=await new Promise((res,rej)=>{let r=indexedDB.open('private-local-desktop',1);r.onupgradeneeded=()=>r.result.createObjectStore('data');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});let saved=await new Promise((res,rej)=>{let r=db.transaction('data').objectStore('data').get('all');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});state=(await unpackStoredState(saved))||initial();if(state.settings.readStatusVersion!==2){state.settings.showRead=true;state.settings.readStatusVersion=2;}if(!state.settings.paletteVersion){state.settings.theme='dark';state.settings.paletteVersion=2;}state.settings={...initial().settings,...state.settings};normalizeFeatureData(state);normalizeProfiles();normalizeChatRuntime();normalizeVideoSettings();restoreChatDraft();await save();apply();render();resumeChatRuntime();scheduleActive();navigator.storage?.persist?.().catch(()=>{});}catch(e){document.querySelector('#intro')?.remove();$('#app').innerHTML='<div class="empty">本地数据库无法打开，请允许此网站存储数据后重试。</div>';console.error(e)}}
+async function init(){try{db=await new Promise((res,rej)=>{let r=indexedDB.open('private-local-desktop',1);r.onupgradeneeded=()=>r.result.createObjectStore('data');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});const saved=await readStorageSnapshot();state=(await unpackStoredState(saved.value,saved.media))||initial();if(state.settings.readStatusVersion!==2){state.settings.showRead=true;state.settings.readStatusVersion=2;}if(!state.settings.paletteVersion){state.settings.theme='dark';state.settings.paletteVersion=2;}state.settings={...initial().settings,...state.settings};normalizeFeatureData(state);normalizeProfiles();normalizeChatRuntime();normalizeVideoSettings();restoreChatDraft();await save();apply();render();resumeChatRuntime();scheduleActive();navigator.storage?.persist?.().catch(()=>{});}catch(e){document.querySelector('#intro')?.remove();$('#app').innerHTML='<div class="empty">本地数据库无法打开，请允许此网站存储数据后重试。</div>';console.error(e)}}
 let saveRevision=0,savedRevision=0,saveRunning=false;
 function save(){
   saveRevision++;
@@ -463,15 +463,8 @@ function save(){
     try{
       while(savedRevision<saveRevision){
         const revision=saveRevision;
-        const packed=await packStoredState(state);
-        await new Promise((resolve,reject)=>{
-          const transaction=db.transaction('data','readwrite');
-          transaction.oncomplete=resolve;
-          transaction.onerror=()=>reject(transaction.error||Error('保存失败'));
-          transaction.onabort=()=>reject(transaction.error||Error('保存中断'));
-          // Keep the previous snapshot until this atomic write completes.
-          transaction.objectStore('data').put(packed,'all');
-        });
+        const batch=await packStoredState(state);
+        await writeStoredState(batch);
         savedRevision=revision;
       }
     }finally{saveRunning=false}
@@ -689,7 +682,7 @@ function cancelReplies(){clearTimeout(chatRuntimeTimer);chatRuntimeTimer=null;re
 function clearMessages(){confirmAction('清空所有聊天消息？',()=>{cancelReplies();state.messages=[];save();render();resumeChatRuntime();scheduleActive()})}
 function eligible(){let off=new Set(state.groups.filter(g=>g.blocked).map(g=>g.name));return state.cards.filter(c=>!c.blocked&&!off.has(c.group))}
 const rand=(a,b)=>Math.random()*(b-a)+a,pick=a=>a[Math.floor(Math.random()*a.length)];
-function triggerReply(active=false,sourceId=null){runChatRuntime();let source=sourceId?state.messages.find(m=>m.me&&m.id===sourceId):null;if(sourceId&&!source)return;if(source?.replyScheduled)return;if(!source)markMessagesRead();if(busy&&!source){if(!active)toast('等一等，回应正在路上');return}let pool=eligible(),s=state.settings,canSticker=s.stickerReplies&&s.stickerChance>0&&state.stickerLibraries.other.length>0;let canEmoji=s.emojiReplies&&state.emojis.length>0;if(!pool.length&&!canSticker&&!canEmoji){if(!active)toast('没有可用字卡、对方的表情包或 Emoji，请先添加并启用');return}if(!state.people.length){if(!active)toast('请先添加一位角色');return}if(!source&&s.noReply&&Math.random()*100<s.noReplyChance){if(!active)toast('对方已读');return}let count=Math.floor(rand(1,4)),chosen=Array.from({length:count},()=>chooseReply(pool,canSticker,canEmoji)),last=state.messages.filter(m=>m.me&&m.type!=='pat'&&m.type!=='call'&&m.text&&!isStickerPlaceholder(m.text)).slice(-10),quote=s.quote&&source&&last.length&&Math.random()<.2?pick(last).text:null;let items=[];for(let item of chosen){let previous=items.at(-1);if(s.join&&item.type==='text'&&previous?.type==='text')previous.text+=pick(['，',' / ',' · ','。',' ～ '])+item.text;else items.push({...item})}let [min,max]=replyDelayRange(),start=Date.now(),deliveryTimes=items.map(()=>start+rand(min,max)*1000).sort((a,b)=>a-b);let jobs=items.map((item,i)=>({id:uid(),...item,quote:i===0&&item.type!=='sticker'?quote:null,person:state.people[0].id,due:deliveryTimes[i],replyTo:source?.id||null}));state.replyQueue.push(...jobs);if(source)source.replyScheduled=true;updateTyping();save();scheduleChatRuntime()}
+function triggerReply(active=false,sourceId=null){runChatRuntime();let source=sourceId?state.messages.find(m=>m.me&&m.id===sourceId):null;if(sourceId&&!source)return;if(source?.replyScheduled)return;if(!source)markMessagesRead();if(busy&&!source){if(!active)toast('等一等，回应正在路上');return}let pool=eligible(),s=state.settings,canSticker=s.stickerReplies&&s.stickerChance>0&&state.stickerLibraries.other.length>0;let canEmoji=s.emojiReplies&&state.emojis.length>0;if(!pool.length&&!canSticker&&!canEmoji){if(!active)toast('没有可用字卡、对方的表情包或 Emoji，请先添加并启用');return}if(!state.people.length){if(!active)toast('请先添加一位角色');return}if(!source&&s.noReply&&Math.random()*100<s.noReplyChance){if(!active)toast('对方已读');return}let count=Math.floor(rand(1,4)),chosen=Array.from({length:count},()=>chooseReply(pool,canSticker,canEmoji)),last=state.messages.filter(m=>m.me&&m.type!=='pat'&&m.type!=='call'&&m.text&&!isStickerPlaceholder(m.text)).slice(-10),quote=s.quote&&source&&last.length&&Math.random()<.1?pick(last).text:null;let items=[];for(let item of chosen){let previous=items.at(-1);if(s.join&&item.type==='text'&&previous?.type==='text')previous.text+=pick(['，',' / ',' · ','。',' ～ '])+item.text;else items.push({...item})}let [min,max]=replyDelayRange(),start=Date.now(),deliveryTimes=items.map(()=>start+rand(min,max)*1000).sort((a,b)=>a-b);let jobs=items.map((item,i)=>({id:uid(),...item,quote:i===0&&item.type!=='sticker'?quote:null,person:state.people[0].id,due:deliveryTimes[i],replyTo:source?.id||null}));state.replyQueue.push(...jobs);if(source)source.replyScheduled=true;updateTyping();save();scheduleChatRuntime()}
 function nextActive(){let s=state.settings;s.nextActive=Date.now()+rand(s.activeMin,s.activeMax)*60000;save()}
 function scheduleActive(reset=false){clearTimeout(activeTimer);let s=state.settings;if(!s.active)return;if(reset||!s.nextActive)nextActive();activeTimer=setTimeout(()=>{if(!busy)triggerReply(true);nextActive();scheduleActive()},Math.max(1000,s.nextActive-Date.now()))}
 document.addEventListener('visibilitychange',()=>{
@@ -844,7 +837,7 @@ function toggle(key,label){return '<label class="row"><span>'+label+'</span><inp
 function num(key,label,min=0,max=9999){return '<label class="row"><span>'+label+'</span><input type="number" min="'+min+'" max="'+max+'" data-setting="'+key+'" value="'+state.settings[key]+'"></label>'}
 function textRow(key,label){return '<label class="row"><span>'+label+'</span><input style="width:55%" type="text" data-setting="'+key+'" value="'+esc(state.settings[key])+'"></label>'}
 function pair(a,b,label){return '<div class="row"><span>'+label+'</span><div class="range-pair"><input aria-label="最短时间" type="number" min="'+(a==='activeMin'?0.01:0)+'" max="'+(a==='activeMin'?1440:3600)+'" step="0.1" data-setting="'+a+'" value="'+state.settings[a]+'"><span>—</span><input aria-label="最长时间" type="number" min="'+(a==='activeMin'?0.01:0)+'" max="'+(a==='activeMin'?1440:3600)+'" step="0.1" data-setting="'+b+'" value="'+state.settings[b]+'"></div></div>'}
-function behaviorPage(){return header('聊天设置','')+section('聊天交互',toggle('quote','偶尔引用回复（约 20%）')+toggle('noReply','已读不回')+num('noReplyChance','不回复概率 · %',0,100)+toggle('showRead','显示已读 / 未读')+toggle('showTyping','显示正在输入')+textRow('typing','正在输入文案')+toggle('inlineTime','显示发送时间')+toggle('showTime','点击查看完整时间'))+section('回复与主动消息',pair('delayMin','delayMax','回复速度 · 秒')+toggle('active','主动发送消息')+pair('activeMin','activeMax','主动消息 · 分钟')+toggle('join','连句')+toggle('stickerWithText','我的表情包可附带文字')+toggle('notify','系统通知'))+section('表情与拍一拍','<div class="row"><span>我的表情包</span><button onclick="openStickerPicker(\'self\',true)" aria-label="管理我的表情包">管理</button></div><div class="row"><span>对方的表情包</span><button onclick="openStickerPicker(\'other\',true)" aria-label="管理对方的表情包">管理</button></div><div class="row"><span>双方拍一拍</span><button onclick="openPatPanel()">管理</button></div>')+section('模拟视频',toggle('videoIncoming','对方随机发起')+'<div class="row"><span>视频背景图片</span><button onclick="uploadVideoBackground()">上传</button>'+(state.settings.videoBackground?'<button onclick="clearVideoBackground()">清除</button>':'')+'</div>')+section('消息音效',toggle('sound','发送音效')+toggle('randomSound','音效随机播放')+'<div class="row"><span>音效列表</span><button onclick="uploadSounds()">'+icon('plus')+'</button></div>'+state.sounds.map((s,i)=>'<div class="row sound-item"><span>'+esc(s.name)+'</span>'+ib('sound','onclick="playSound('+i+')"','试听')+ib('trash','onclick="removeSound('+i+')"','删除')+'</div>').join(''))}
+function behaviorPage(){return header('聊天设置','')+section('聊天交互',toggle('quote','偶尔引用回复（约 10%）')+toggle('noReply','已读不回')+num('noReplyChance','不回复概率 · %',0,100)+toggle('showRead','显示已读 / 未读')+toggle('showTyping','显示正在输入')+textRow('typing','正在输入文案')+toggle('inlineTime','显示发送时间')+toggle('showTime','点击查看完整时间'))+section('回复与主动消息',pair('delayMin','delayMax','回复速度 · 秒')+toggle('active','主动发送消息')+pair('activeMin','activeMax','主动消息 · 分钟')+toggle('join','连句')+toggle('stickerWithText','我的表情包可附带文字')+toggle('notify','系统通知'))+section('表情与拍一拍','<div class="row"><span>我的表情包</span><button onclick="openStickerPicker(\'self\',true)" aria-label="管理我的表情包">管理</button></div><div class="row"><span>对方的表情包</span><button onclick="openStickerPicker(\'other\',true)" aria-label="管理对方的表情包">管理</button></div><div class="row"><span>双方拍一拍</span><button onclick="openPatPanel()">管理</button></div>')+section('模拟视频',toggle('videoIncoming','对方随机发起')+'<div class="row"><span>视频背景图片</span><button onclick="uploadVideoBackground()">上传</button>'+(state.settings.videoBackground?'<button onclick="clearVideoBackground()">清除</button>':'')+'</div>')+section('消息音效',toggle('sound','发送音效')+toggle('randomSound','音效随机播放')+'<div class="row"><span>音效列表</span><button onclick="uploadSounds()">'+icon('plus')+'</button></div>'+state.sounds.map((s,i)=>'<div class="row sound-item"><span>'+esc(s.name)+'</span>'+ib('sound','onclick="playSound('+i+')"','试听')+ib('trash','onclick="removeSound('+i+')"','删除')+'</div>').join(''))}
 function bindSettings(){$$('[data-setting]').forEach(el=>el.onchange=async()=>{let k=el.dataset.setting,v=el.type==='checkbox'?el.checked:el.type==='number'||el.type==='range'?Number(el.value):el.value;if(el.type==='number'){if(!Number.isFinite(v))v=0;v=Math.max(Number(el.min||0),Math.min(Number(el.max||9999),v));el.value=v}if(k==='notify'&&v){if(!('Notification'in window)){el.checked=false;return toast('当前浏览器不支持系统通知')}let p=await Notification.requestPermission();if(p!=='granted'){el.checked=false;return toast('通知权限尚未开启')}}state.settings[k]=v;if(k==='delayMin'||k==='delayMax'){if(state.settings.delayMax<state.settings.delayMin)state.settings[k==='delayMin'?'delayMax':'delayMin']=v}if(k==='activeMin'||k==='activeMax'){if(state.settings.activeMax<state.settings.activeMin)state.settings[k==='activeMin'?'activeMax':'activeMin']=v}if(['active','activeMin','activeMax'].includes(k))scheduleActive(true);if(k==='statusReplies')scheduleChatRuntime();apply();save();if(['delayMin','delayMax','activeMin','activeMax','fontSize','palette','theme'].includes(k))render()})}
 async function uploadSounds(){let files=await chooseFile('audio/*',true);try{for(let f of files)state.sounds.push({id:uid(),name:f.name,data:await dataUrl(f)});await save();render()}catch{toast('音效保存失败')}}
 function removeSound(i){state.sounds.splice(i,1);save();render()}
@@ -867,7 +860,8 @@ function dataPage(){
     '<button class="secondary" onclick="exportContent(\'cards\')">只导出字卡</button></div>'+
     '<div class="actions"><button class="secondary" onclick="importAll()">'+icon('upload')+' 导入全部内容</button>'+
     '<button class="secondary" onclick="importTxt()">导入字卡 TXT</button></div>'+
-    '<div class="section-label">本地空间</div><div class="panel"><div class="row"><span>空间使用</span>'+
+    '<div class="section-label">本地空间</div><div class="panel"><div class="row"><span>压缩后内容大小</span>'+
+    '<span id="storedContentSize" style="text-align:right">读取中</span></div><div class="row"><span>浏览器统计占用</span>'+
     '<span id="storageSize" style="text-align:right">读取中</span></div>'+
     '<div class="row"><span>持久存储</span><button onclick="requestPersist()" id="persistStatus">申请保留</button></div></div>'+
     '<div class="actions"><button class="secondary full" onclick="callHistory()">通话记录</button></div>'+
@@ -938,14 +932,137 @@ async function readJsonPayload(payload,codec){
   const stream=payload.stream().pipeThrough(new DecompressionStream('gzip'));
   return JSON.parse(await new Response(stream).text());
 }
-async function packStoredState(value){
-  const compressed=await compressJson(packContent(value));
-  return {format:'private-local-storage',version:1,...compressed};
+let storageMediaCache=new Map();
+async function compressStoredBlob(plain){
+  if(typeof CompressionStream==='function'&&typeof DecompressionStream==='function'){
+    for(const codec of ['deflate-raw','gzip']){
+      try{
+        new DecompressionStream(codec);
+        const payload=await new Response(plain.stream().pipeThrough(new CompressionStream(codec))).blob();
+        return payload.size<plain.size?{codec,payload}:{codec:'raw',payload:plain};
+      }catch{}
+    }
+  }
+  return {codec:'raw',payload:plain};
 }
-async function unpackStoredState(value){
+async function readStoredBlob(record){
+  if(!(record?.payload instanceof Blob))throw Error('存储内容无效');
+  if(record.codec==='raw')return record.payload;
+  if(!['deflate-raw','gzip'].includes(record.codec)||typeof DecompressionStream!=='function'){
+    throw Error('请使用支持无损解压的新版浏览器打开');
+  }
+  return new Response(record.payload.stream().pipeThrough(new DecompressionStream(record.codec))).blob();
+}
+async function packMedia(text){
+  const comma=text.indexOf(',');
+  const prefix=text.slice(0,comma+1),body=text.slice(comma+1);
+  let plain=new Blob([JSON.stringify(text)],{type:'application/json'}),binary=false;
+  if(comma>=0&&/;base64,$/i.test(prefix)){
+    try{
+      const decoded=atob(body);
+      if(btoa(decoded)===body){
+        const bytes=new Uint8Array(decoded.length);
+        for(let index=0;index<decoded.length;index++)bytes[index]=decoded.charCodeAt(index);
+        plain=new Blob([bytes]);
+        binary=true;
+      }
+    }catch{}
+  }
+  return {format:'private-local-media',version:1,binary,prefix:binary?prefix:'',...await compressStoredBlob(plain)};
+}
+async function unpackMedia(record){
+  if(record?.format!=='private-local-media'||record.version!==1)throw Error('媒体数据格式无效');
+  const plain=await readStoredBlob(record);
+  if(!record.binary)return JSON.parse(await plain.text());
+  const bytes=new Uint8Array(await plain.arrayBuffer()),parts=[];
+  for(let offset=0;offset<bytes.length;offset+=32768){
+    parts.push(String.fromCharCode(...bytes.subarray(offset,offset+32768)));
+  }
+  return record.prefix+btoa(parts.join(''));
+}
+async function packStoredState(value){
+  // Capture the complete snapshot before the first asynchronous operation.
+  const content=packContent(value),media=[],cache=new Map();
+  let bytes=0;
+  for(let index=0;index<content.strings.length;index++){
+    const text=content.strings[index];
+    if(!/^data:/i.test(text))continue;
+    let asset=storageMediaCache.get(text);
+    if(!asset)asset={key:'media:'+uid(),record:await packMedia(text)};
+    cache.set(text,asset);
+    media.push([index,asset.key]);
+    bytes+=asset.record.payload.size+asset.record.prefix.length;
+    content.strings[index]=null;
+  }
+  const compressed=await compressStoredBlob(new Blob([JSON.stringify({content,media})],{type:'application/json'}));
+  return {
+    record:{format:'private-local-storage',version:2,...compressed,contentBytes:bytes+compressed.payload.size},
+    assets:[...cache.values()],cache
+  };
+}
+function writeStoredState(batch){
+  return new Promise((resolve,reject)=>{
+    const transaction=db.transaction('data','readwrite'),store=transaction.objectStore('data');
+    const retained=new Set(batch.assets.map(asset=>asset.key));
+    transaction.oncomplete=()=>{storageMediaCache=batch.cache;resolve()};
+    transaction.onerror=()=>reject(transaction.error||Error('保存失败'));
+    transaction.onabort=()=>reject(transaction.error||Error('保存中断'));
+    // Media, references, and unused-media cleanup commit together.
+    for(const asset of batch.assets){
+      const request=store.getKey(asset.key);
+      request.onsuccess=()=>{if(request.result===undefined)store.put(asset.record,asset.key)};
+    }
+    store.put(batch.record,'all');
+    const cursor=store.openKeyCursor(IDBKeyRange.bound('media:','media:\uffff'));
+    cursor.onsuccess=()=>{
+      const entry=cursor.result;
+      if(!entry)return;
+      if(!retained.has(entry.key))store.delete(entry.key);
+      entry.continue();
+    };
+  });
+}
+function readStorageSnapshot(){
+  return new Promise((resolve,reject)=>{
+    const transaction=db.transaction('data','readonly'),store=transaction.objectStore('data');
+    const snapshot={value:undefined,media:new Map()};
+    transaction.oncomplete=()=>resolve(snapshot);
+    transaction.onerror=()=>reject(transaction.error||Error('读取数据失败'));
+    transaction.onabort=()=>reject(transaction.error||Error('读取数据中断'));
+    const data=store.get('all');
+    data.onsuccess=()=>{snapshot.value=data.result};
+    const cursor=store.openCursor(IDBKeyRange.bound('media:','media:\uffff'));
+    cursor.onsuccess=()=>{
+      const entry=cursor.result;
+      if(!entry)return;
+      snapshot.media.set(entry.key,entry.value);
+      entry.continue();
+    };
+  });
+}
+async function unpackStoredState(value,records){
   if(!value||value.format!=='private-local-storage')return value;
-  if(value.version!==1)throw Error('本地压缩数据版本不支持');
-  return unpackContent(await readJsonPayload(value.payload,value.codec));
+  if(value.version===1)return unpackContent(await readJsonPayload(value.payload,value.codec));
+  if(value.version!==2)throw Error('本地压缩数据版本不支持');
+  const packed=JSON.parse(await (await readStoredBlob(value)).text());
+  if(!Array.isArray(packed.media)||!Array.isArray(packed.content?.strings))throw Error('媒体索引无效');
+  records??=(await readStorageSnapshot()).media;
+  const cache=new Map(),decoded=new Map();
+  for(const entry of packed.media){
+    if(!Array.isArray(entry)||entry.length!==2)throw Error('媒体索引无效');
+    const [index,key]=entry,record=records.get(key);
+    if(!Number.isInteger(index)||index<0||index>=packed.content.strings.length||packed.content.strings[index]!==null){
+      throw Error('媒体索引无效');
+    }
+    if(!decoded.has(key))decoded.set(key,await unpackMedia(record));
+    const text=decoded.get(key);
+    if(typeof text!=='string')throw Error('媒体内容无效');
+    packed.content.strings[index]=text;
+    cache.set(text,{key,record});
+  }
+  const result=unpackContent(packed.content);
+  storageMediaCache=cache;
+  return result;
 }
 async function exportContent(scope){
   try{
@@ -959,7 +1076,7 @@ async function exportContent(scope){
         replyQueue:state.replyQueue,chatDraft:state.chatDraft};
     }else if(scope==='cards')data={cards:state.cards,groups:state.groups};
     else throw Error('导出类型无效');
-    const exported={app:'private-local-desktop',version:1,scope,exportedAt:new Date().toISOString(),data};
+    const exported={app:'private-local-desktop',version:2,scope,exportedAt:new Date().toISOString(),encoding:'string-table-v1',data:packContent(data)};
     const {codec,payload}=await compressJson(exported);
     const suffix=codec==='gzip'?'.json.gz':'.json';
     download(names[scope]+'-'+todayText()+suffix,payload,codec==='gzip'?'application/gzip':'application/json');
@@ -1006,8 +1123,9 @@ async function importAll(){
     const codec=signature[0]===31&&signature[1]===139?'gzip':'json';
     const raw=await readJsonPayload(file,codec);
     if(raw.scope&&raw.scope!=='all')throw Error('请选择“导出全部内容”生成的备份文件');
-    if(raw.app!=='private-local-desktop'||raw.version!==1)throw Error('备份格式不匹配');
-    const data=validateBackup(raw.data);
+    if(raw.app!=='private-local-desktop'||![1,2].includes(raw.version))throw Error('备份格式不匹配');
+    if(raw.version===2&&raw.encoding!=='string-table-v1')throw Error('备份编码格式不匹配');
+    const data=validateBackup(raw.version===2?unpackContent(raw.data):raw.data);
     confirmAction('用备份替换当前所有数据？',async()=>{
       if(await replaceAllData(data)){
         filter='全部';
@@ -1031,13 +1149,20 @@ function resetAll(){
 async function requestPersist(){let ok=await navigator.storage?.persist?.();toast(ok?'已启用持久存储':'浏览器未授予持久存储，可定期导出备份');if($('#persistStatus'))$('#persistStatus').textContent=ok?'已保留':'申请保留'}
 async function refreshStorageStatus(){
   const activeState=state;
-  const size=$('#storageSize'),persist=$('#persistStatus');
+  const size=$('#storageSize'),contentSize=$('#storedContentSize'),persist=$('#persistStatus');
   if(page!=='data'||!size)return;
   try{
+    await saveChain.catch(()=>{});
+    const stored=await new Promise((resolve,reject)=>{
+      const request=db.transaction('data','readonly').objectStore('data').get('all');
+      request.onsuccess=()=>resolve(request.result);
+      request.onerror=()=>reject(request.error);
+    });
     const estimate=await navigator.storage?.estimate?.();
     const retained=await navigator.storage?.persisted?.();
     if(page!=='data'||state!==activeState||$('#storageSize')!==size)return;
-    size.textContent=estimate?((estimate.usage||0)/1048576).toFixed(2)+' MB / '+((estimate.quota||0)/1073741824).toFixed(1)+' GB':'此浏览器暂不提供';
+    if(contentSize)contentSize.textContent=stored?.version===2?(stored.contentBytes/1048576).toFixed(3)+' MB':'等待保存';
+    size.textContent=estimate?((estimate.usage||0)/1048576).toFixed(2)+' MB':'此浏览器暂不提供';
     if(persist)persist.textContent=retained?'已保留':'申请保留';
   }catch{if(size.isConnected)size.textContent='暂时无法读取'}
 }
